@@ -113,5 +113,12 @@ plugin.json
 LICENSE
 ```
 
+## Releases
+
+Every push to `main` builds the plugin and runs the tests in GitHub Actions.
+When the version in `package.json` has no `v<version>` tag yet, the workflow
+also packages the plugin and publishes a GitHub release with the zip. The body
+of the commit that bumps the version becomes the release notes.
+
 For deployment and packaging, follow the current
 [Decky plugin template](https://github.com/SteamDeckHomebrew/decky-plugin-template).

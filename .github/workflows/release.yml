@@ -1,0 +1,90 @@
+name: Release
+
+# Runs on every push to main. A release is only created when the version in
+# package.json has no matching v<version> tag yet, so bumping the version is
+# what triggers a release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(jq -r .version package.json)
+          name=$(jq -r .name plugin.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "archive=${name// /}-$version.zip" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "v$version already exists, nothing to release."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build and test
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+          python -m unittest discover -s tests -v
+
+      - name: Package plugin
+        if: steps.version.outputs.exists == 'false'
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+          ARCHIVE: ${{ steps.version.outputs.archive }}
+        run: |
+          folder="${NAME// /}"
+          mkdir -p "package/$folder/dist" "package/$folder/py_modules"
+          cp LICENSE README.md main.py package.json plugin.json "package/$folder/"
+          cp dist/index.js dist/index.js.map "package/$folder/dist/"
+          cp py_modules/*.py "package/$folder/py_modules/"
+          (cd package && zip -r "../$ARCHIVE" "$folder")
+          unzip -l "$ARCHIVE"
+
+      - name: Create release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.version.outputs.name }}
+          ARCHIVE: ${{ steps.version.outputs.archive }}
+        run: |
+          # The release notes are the body of the commit that bumped the version.
+          git log -1 --format=%b > notes.md
+          if [ ! -s notes.md ]; then git log -1 --format=%s > notes.md; fi
+          sed -i '/^Co-Authored-By:/d' notes.md
+          gh release create "v$VERSION" "$ARCHIVE" \
+            --target "$GITHUB_SHA" \
+            --title "$NAME Decky Plugin v$VERSION" \
+            --notes-file notes.md
