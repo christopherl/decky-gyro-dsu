@@ -1,3 +1,5 @@
+import asyncio
+import socket
 import struct
 import sys
 import unittest
@@ -165,6 +167,72 @@ class OrientationFilterTests(unittest.TestCase):
         )
         for rotation in ("roll", "pitch", "yaw"):
             self.assertAlmostEqual(orientation[rotation], 0.0, places=5)
+
+
+def make_info_response(slot, state):
+    payload = dsu_client.CONTROLLER_INFO.pack(slot, state, 2, 1, b"\0" * 6, 5, 0)
+    packet = bytearray(
+        dsu_client.HEADER.pack(
+            dsu_client.DSU_SERVER_MAGIC,
+            dsu_client.DSU_VERSION,
+            len(payload) + 4,
+            0,
+            1234,
+            dsu_client.DSU_EVENT_CONTROLLER_INFO,
+        )
+        + payload
+    )
+    struct.pack_into("<I", packet, 8, dsu_client._packet_crc(packet))
+    return bytes(packet)
+
+
+class FakeDSUServer(asyncio.DatagramProtocol):
+    """Answers controller-info requests with slot 0 connected."""
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, address):
+        if dsu_client.HEADER.unpack_from(data)[5] != dsu_client.DSU_EVENT_CONTROLLER_INFO:
+            return
+        for slot in dsu_client.DSU_SLOTS:
+            self.transport.sendto(make_info_response(slot, 2 if slot == 0 else 0), address)
+
+
+class DSUProbeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_controller_info_request_lists_all_slots(self):
+        packet = dsu_client.make_controller_info_packet(42)
+        self.assertEqual(dsu_client.HEADER.unpack_from(packet)[5], dsu_client.DSU_EVENT_CONTROLLER_INFO)
+        self.assertEqual(packet[20:], struct.pack("<i", 4) + bytes((0, 1, 2, 3)))
+        self.assertEqual(dsu_client.HEADER.unpack_from(packet)[3], dsu_client._packet_crc(packet))
+
+    async def test_rejects_info_packet_with_invalid_crc(self):
+        packet = bytearray(make_info_response(0, 2))
+        packet[-1] ^= 1
+        self.assertIsNone(dsu_client.parse_controller_info_packet(bytes(packet)))
+        self.assertEqual(dsu_client.parse_controller_info_packet(make_info_response(1, 2)), (1, True))
+
+    async def test_probe_reports_connected_slots(self):
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(
+            FakeDSUServer, local_addr=("127.0.0.1", 0)
+        )
+        try:
+            port = transport.get_extra_info("sockname")[1]
+            result = await dsu_client.probe_server(port)
+        finally:
+            transport.close()
+
+        self.assertTrue(result.reachable)
+        self.assertEqual(result.controllers, [0])
+
+    async def test_probe_reports_closed_port_as_unreachable(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            port = reserved.getsockname()[1]
+        result = await dsu_client.probe_server(port, timeout=0.2)
+        self.assertFalse(result.reachable)
+        self.assertEqual(result.controllers, [])
 
 
 if __name__ == "__main__":

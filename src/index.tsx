@@ -1,16 +1,60 @@
-import { ButtonItem, PanelSection, PanelSectionRow, ToggleField, staticClasses } from "@decky/ui";
+import {
+  ButtonItem,
+  DialogButton,
+  DropdownItem,
+  Field,
+  PanelSection,
+  PanelSectionRow,
+  TextField,
+  ToggleField,
+  staticClasses,
+} from "@decky/ui";
 import { addEventListener, callable, definePlugin, removeEventListener, toaster } from "@decky/api";
 import { Fragment, useCallback, useEffect, useState } from "react";
 
-interface ServiceStatus {
-  installed: boolean;
+interface PortOwner {
+  pid: number;
+  process: string;
+  unit?: string | null;
+  scope?: string | null;
+}
+
+interface PortStatus {
+  port: number;
+  reachable: boolean;
+  controllers: number[];
+  default: boolean;
+  configured: boolean;
+  owner: PortOwner | null;
+  error?: string | null;
+}
+
+interface DSUService {
+  id: string;
+  name: string;
+  scope: "system" | "user";
+  label: string;
   active: boolean;
   state: string;
-  error?: string;
+  autostart: boolean;
+  autostart_supported: boolean;
+  unit_file_state: string;
+  ports: number[];
+  detected_by: "unit-file" | "port";
+  error?: string | null;
+}
+
+interface Overview {
+  defaultPort: number;
+  extraPorts: number[];
+  ports: PortStatus[];
+  services: DSUService[];
+  error?: string | null;
 }
 
 interface StreamStatus {
   started: boolean;
+  port?: number;
   error?: string;
 }
 
@@ -25,11 +69,68 @@ interface MotionConnection {
   error?: string;
 }
 
-const getServiceStatus = callable<[], ServiceStatus>("get_service_status");
-const setServiceEnabled = callable<[enabled: boolean], ServiceStatus>("set_service_enabled");
-const startMotionStream = callable<[], StreamStatus>("start_motion_stream");
+const getOverview = callable<[], Overview>("get_overview");
+const addPort = callable<[port: number], Overview>("add_port");
+const removePort = callable<[port: number], Overview>("remove_port");
+const setServiceRunning = callable<[serviceId: string, running: boolean], Overview>("set_service_running");
+const setServiceAutostart = callable<[serviceId: string, enabled: boolean], Overview>("set_service_autostart");
+const startMotionStream = callable<[port: number], StreamStatus>("start_motion_stream");
 const stopMotionStream = callable<[], StreamStatus>("stop_motion_stream");
 const recenterMotion = callable<[], void>("recenter_motion");
+
+const TITLE = "Gyro DSU";
+
+const emptyOverview: Overview = { defaultPort: 26760, extraPorts: [], ports: [], services: [] };
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function StatusDot({ on }: { on: boolean }) {
+  return (
+    <span
+      style={{
+        display: "inline-block",
+        width: 8,
+        height: 8,
+        marginRight: 8,
+        borderRadius: "50%",
+        background: on ? "#59bf40" : "#6b7581",
+        boxShadow: on ? "0 0 6px rgba(89,191,64,.8)" : undefined,
+      }}
+    />
+  );
+}
+
+function portDescription(status: PortStatus) {
+  if (status.error) {
+    return status.error;
+  }
+  if (!status.reachable) {
+    return "No DSU server responding";
+  }
+  const parts = [
+    status.controllers.length === 0
+      ? "Responding, no controller connected"
+      : `Responding · slot ${status.controllers.join(", ")}`,
+  ];
+  if (status.owner) {
+    parts.push(status.owner.unit ?? status.owner.process);
+  }
+  return parts.join(" · ");
+}
+
+function serviceDescription(service: DSUService) {
+  const parts = [
+    service.name,
+    service.scope === "user" ? "user service" : "system service",
+  ];
+  if (service.ports.length > 0) {
+    parts.push(`port ${service.ports.join(", ")}`);
+  }
+  parts.push(service.state);
+  return service.error ? `${parts.join(" · ")} · ${service.error}` : parts.join(" · ");
+}
 
 const viewerStyle = {
   height: "150px",
@@ -96,38 +197,54 @@ function GamepadIcon() {
 }
 
 function Content() {
-  const [status, setStatus] = useState<ServiceStatus>({
-    installed: true,
-    active: false,
-    state: "loading",
-  });
-  const [busy, setBusy] = useState(true);
+  const [overview, setOverview] = useState<Overview>(emptyOverview);
+  const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState<string>();
+  const [newPort, setNewPort] = useState("");
   const [live, setLive] = useState(false);
+  const [livePort, setLivePort] = useState<number>();
   const [motionConnected, setMotionConnected] = useState(false);
   const [motionError, setMotionError] = useState<string>();
   const [orientation, setOrientation] = useState<Orientation>({ roll: 0, pitch: 0, yaw: 0 });
 
-  const refresh = useCallback(async (showError = false) => {
-    try {
-      const nextStatus = await getServiceStatus();
-      setStatus(nextStatus);
-      if (showError && nextStatus.error) {
-        toaster.toast({ title: "Legion Go Gyro DSU", body: nextStatus.error });
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setStatus({ installed: false, active: false, state: "error", error: message });
-      if (showError) {
-        toaster.toast({ title: "Legion Go Gyro DSU", body: message });
-      }
-    } finally {
-      setBusy(false);
-    }
+  const reachablePorts = overview.ports.filter((status) => status.reachable).map((status) => status.port);
+  const selectedPort = livePort !== undefined && reachablePorts.includes(livePort) ? livePort : reachablePorts[0];
+
+  const stopLive = useCallback(async () => {
+    setLive(false);
+    setMotionConnected(false);
+    setOrientation({ roll: 0, pitch: 0, yaw: 0 });
+    await stopMotionStream();
   }, []);
 
+  // Apply a backend overview; every mutating call returns a fresh one.
+  const apply = useCallback((next: Overview, showError: boolean) => {
+    setOverview(next);
+    if (showError && next.error) {
+      toaster.toast({ title: TITLE, body: next.error });
+    }
+    return next;
+  }, []);
+
+  const run = useCallback(
+    async (key: string, action: () => Promise<Overview>, showError = true) => {
+      setPending(key);
+      try {
+        return apply(await action(), showError);
+      } catch (error) {
+        toaster.toast({ title: TITLE, body: errorMessage(error) });
+        return undefined;
+      } finally {
+        setPending(undefined);
+        setLoading(false);
+      }
+    },
+    [apply],
+  );
+
   useEffect(() => {
-    void refresh(true);
-  }, [refresh]);
+    void run("refresh", getOverview);
+  }, [run]);
 
   useEffect(() => {
     const sampleListener = addEventListener<[Orientation]>("motion_sample", setOrientation);
@@ -142,100 +259,190 @@ function Content() {
     };
   }, []);
 
-  const toggleService = async (enabled: boolean) => {
-    const previousStatus = status;
-    setBusy(true);
-    setStatus({ ...status, active: enabled, state: enabled ? "starting" : "stopping" });
+  // Close the live view when the server it watches disappears.
+  useEffect(() => {
+    if (live && livePort !== undefined && !reachablePorts.includes(livePort)) {
+      void stopLive();
+    }
+  }, [live, livePort, reachablePorts.join(","), stopLive]);
 
-    try {
-      const nextStatus = await setServiceEnabled(enabled);
-      setStatus(nextStatus);
-      if (nextStatus.error) {
-        throw new Error(nextStatus.error);
-      }
-      toaster.toast({
-        title: "Legion Go Gyro DSU",
-        body: nextStatus.active ? "Motion server started" : "Motion server stopped",
-      });
-      if (!nextStatus.active) {
-        setLive(false);
-        setMotionConnected(false);
-        setOrientation({ roll: 0, pitch: 0, yaw: 0 });
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setStatus(previousStatus);
-      toaster.toast({ title: "Unable to change service state", body: message });
-      await refresh(false);
-    } finally {
-      setBusy(false);
+  const busy = loading || pending !== undefined;
+
+  const submitPort = async () => {
+    const port = Number(newPort.trim());
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      toaster.toast({ title: TITLE, body: "Enter a port between 1 and 65535" });
+      return;
+    }
+    const next = await run("add-port", () => addPort(port));
+    if (next && !next.error) {
+      setNewPort("");
     }
   };
 
-  const toggleLive = async (enabled: boolean) => {
+  const toggleService = async (service: DSUService, running: boolean) => {
+    const next = await run(`run:${service.id}`, () => setServiceRunning(service.id, running));
+    if (next && !next.error) {
+      toaster.toast({ title: TITLE, body: `${service.label} ${running ? "started" : "stopped"}` });
+    }
+  };
+
+  const toggleAutostart = async (service: DSUService, enabled: boolean) => {
+    const next = await run(`autostart:${service.id}`, () => setServiceAutostart(service.id, enabled));
+    if (next && !next.error) {
+      toaster.toast({
+        title: TITLE,
+        body: `Autostart ${enabled ? "enabled" : "disabled"} for ${service.label}`,
+      });
+    }
+  };
+
+  const toggleLive = async (enabled: boolean, port = selectedPort) => {
     setMotionError(undefined);
-    if (!enabled) {
-      setLive(false);
-      setMotionConnected(false);
-      await stopMotionStream();
+    if (!enabled || port === undefined) {
+      await stopLive();
       return;
     }
 
     setLive(true);
+    setLivePort(port);
     try {
-      const result = await startMotionStream();
+      const result = await startMotionStream(port);
       if (!result.started) {
         throw new Error(result.error ?? "Unable to start the DSU live view");
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       setLive(false);
       setMotionError(message);
       toaster.toast({ title: "Unable to start live rotation", body: message });
     }
   };
 
-  const description = status.error
-    ? status.error
-    : !status.installed
-    ? "lgsdsu.service is not installed"
-    : busy
-      ? status.state === "loading" ? "Checking service status…" : `${status.state}…`
-      : status.active ? "DSU motion server is running" : `DSU motion server is ${status.state}`;
-
   const liveDescription = motionError
     ? motionError
-    : !live
-      ? "No additional network or rendering activity"
-      : motionConnected
-        ? "Receiving motion data from localhost"
-        : "Waiting for DSU motion data…";
+    : selectedPort === undefined
+      ? "Requires a responding DSU server"
+      : !live
+        ? "No additional network or rendering activity"
+        : motionConnected
+          ? `Receiving motion data from port ${selectedPort}`
+          : "Waiting for DSU motion data…";
 
   return (
     <Fragment>
-      <PanelSection title="Motion Server">
+      <PanelSection title="DSU Server">
+        {loading && (
+          <PanelSectionRow>
+            <Field label="Checking DSU ports…" />
+          </PanelSectionRow>
+        )}
+        {overview.ports.map((status) => (
+          <PanelSectionRow key={status.port}>
+            <Field
+              label={
+                <span>
+                  <StatusDot on={status.reachable} />
+                  {`Port ${status.port}${status.default ? " (default)" : ""}`}
+                </span>
+              }
+              description={portDescription(status)}
+              childrenContainerWidth="min"
+            >
+              {status.configured && (
+                <DialogButton
+                  style={{ minWidth: 0, padding: "4px 12px" }}
+                  disabled={busy}
+                  onClick={() => void run(`remove-port:${status.port}`, () => removePort(status.port))}
+                >
+                  Remove
+                </DialogButton>
+              )}
+            </Field>
+          </PanelSectionRow>
+        ))}
         <PanelSectionRow>
-          <ToggleField
-            label="Legion Go Gyro DSU"
-            description={description}
-            checked={status.active}
-            disabled={busy || !status.installed}
-            onChange={(enabled) => void toggleService(enabled)}
+          <TextField
+            label="Additional port"
+            mustBeNumeric
+            rangeMin={1}
+            rangeMax={65535}
+            value={newPort}
+            disabled={busy}
+            onChange={(event) => setNewPort(event.target.value)}
           />
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={() => void refresh(true)}>
-            Refresh status
+          <ButtonItem layout="below" disabled={busy || newPort.trim() === ""} onClick={() => void submitPort()}>
+            Add port
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => void run("refresh", getOverview)}>
+            Refresh
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+      <PanelSection title="DSU Services">
+        {!loading && overview.services.length === 0 && (
+          <PanelSectionRow>
+            <Field
+              label="No DSU services found"
+              description="Install a DSU server such as LegionGoSGyroDSU or SteamDeckGyroDSU as a systemd service."
+            />
+          </PanelSectionRow>
+        )}
+        {overview.services.map((service) => (
+          <Fragment key={service.id}>
+            <PanelSectionRow>
+              <ToggleField
+                label={service.label}
+                description={serviceDescription(service)}
+                checked={service.active}
+                disabled={busy}
+                onChange={(running) => void toggleService(service, running)}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField
+                label="Autostart"
+                description={
+                  service.autostart_supported
+                    ? service.autostart ? "Starts automatically at boot" : "Started manually"
+                    : `Not configurable (${service.unit_file_state})`
+                }
+                indentLevel={1}
+                checked={service.autostart}
+                disabled={busy || !service.autostart_supported}
+                onChange={(enabled) => void toggleAutostart(service, enabled)}
+              />
+            </PanelSectionRow>
+          </Fragment>
+        ))}
+      </PanelSection>
       <PanelSection title="Live Rotation">
+        {reachablePorts.length > 1 && (
+          <PanelSectionRow>
+            <DropdownItem
+              label="DSU server"
+              rgOptions={reachablePorts.map((port) => ({ data: port, label: `Port ${port}` }))}
+              selectedOption={selectedPort}
+              disabled={busy}
+              onChange={(option) => {
+                setLivePort(option.data);
+                if (live) {
+                  void toggleLive(true, option.data);
+                }
+              }}
+            />
+          </PanelSectionRow>
+        )}
         <PanelSectionRow>
           <ToggleField
             label="Show device orientation"
             description={liveDescription}
             checked={live}
-            disabled={!status.active || busy}
+            disabled={selectedPort === undefined || busy}
             onChange={(enabled) => void toggleLive(enabled)}
           />
         </PanelSectionRow>
@@ -257,8 +464,8 @@ function Content() {
 }
 
 export default definePlugin(() => ({
-  name: "Legion Go Gyro DSU",
-  titleView: <div className={staticClasses.Title}>Legion Go Gyro DSU</div>,
+  name: TITLE,
+  titleView: <div className={staticClasses.Title}>{TITLE}</div>,
   content: <Content />,
   icon: <GamepadIcon />,
 }));

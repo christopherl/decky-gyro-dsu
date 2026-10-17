@@ -1,7 +1,7 @@
 {
-  "name": "decky-legion-go-gyro-dsu",
-  "version": "0.3.1",
-  "description": "Decky Loader control and live motion view for LegionGoSGyroDSU",
+  "name": "decky-gyro-dsu",
+  "version": "0.4.0",
+  "description": "Decky Loader DSU server check, service manager and live motion view",
   "type": "module",
   "scripts": {
     "build": "rollup -c",
@@ -10,15 +10,15 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/christopherl/decky-legion-go-gyro-dsu.git"
+    "url": "git+https://github.com/christopherl/decky-gyro-dsu.git"
   },
   "keywords": ["decky", "legion-go", "gyro", "dsu", "systemd"],
   "author": "Christopher Lott",
   "license": "BSD-3-Clause",
   "bugs": {
-    "url": "https://github.com/christopherl/decky-legion-go-gyro-dsu/issues"
+    "url": "https://github.com/christopherl/decky-gyro-dsu/issues"
   },
-  "homepage": "https://github.com/christopherl/decky-legion-go-gyro-dsu#readme",
+  "homepage": "https://github.com/christopherl/decky-gyro-dsu#readme",
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
     "@decky/ui": "^4.11.0",

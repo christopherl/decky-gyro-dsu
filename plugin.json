@@ -1,11 +1,11 @@
 {
-  "name": "Legion Go Gyro DSU",
+  "name": "Gyro DSU",
   "author": "Christopher Lott",
   "flags": ["root"],
   "api_version": 1,
   "publish": {
-    "tags": ["legion-go", "gyro", "dsu", "service"],
-    "description": "Control LegionGoSGyroDSU and visualize the handheld's orientation live.",
+    "tags": ["legion-go", "gyro", "dsu", "cemuhook", "service"],
+    "description": "Check for a DSU motion server, manage DSU services and visualize the handheld's orientation live.",
     "image": "https://opengraph.githubassets.com/1/christopherl/LegionGoSGyroDSU"
   }
 }

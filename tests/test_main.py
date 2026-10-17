@@ -1,8 +1,9 @@
 import importlib
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -11,89 +12,147 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 sys.modules.setdefault("decky", SimpleNamespace(logger=Mock()))
 plugin_module = importlib.import_module("main")
 
+from dsu_client import ProbeResult
+from dsu_services import DSUService, PortOwner
 
-class ServiceStatusTests(unittest.IsolatedAsyncioTestCase):
-    async def test_systemctl_uses_absolute_noninteractive_command(self):
-        completed = CompletedProcess([], 0, "loaded\n", "")
-        with patch.object(plugin_module.subprocess, "run", return_value=completed) as run:
-            result = await plugin_module.run_systemctl(
-                "show", plugin_module.SERVICE_NAME
-            )
 
-        self.assertEqual(result, (0, "loaded", ""))
-        command = run.call_args.args[0]
-        self.assertEqual(command[0], "/usr/bin/systemctl")
-        self.assertIn("--no-pager", command)
-        self.assertIn("--no-ask-password", command)
+def make_service(name="lgsdsu.service", **overrides):
+    values = dict(
+        name=name,
+        scope="system",
+        label="LegionGoSGyroDSU",
+        active=False,
+        state="inactive",
+        unit_file_state="enabled",
+        autostart=True,
+        autostart_supported=True,
+        ports=[26760],
+    )
+    values.update(overrides)
+    return DSUService(**values)
 
-    async def test_systemctl_restores_library_path_outside_pyinstaller(self):
-        completed = CompletedProcess([], 0, "loaded\n", "")
-        environment = {
-            "LD_LIBRARY_PATH": "/tmp/_MEI12345",
-            "LD_LIBRARY_PATH_ORIG": "/usr/local/lib",
-            "LD_PRELOAD": "/tmp/injected.so",
-        }
-        with (
-            patch.dict(plugin_module.os.environ, environment, clear=True),
-            patch.object(
-                plugin_module.subprocess, "run", return_value=completed
-            ) as run,
-        ):
-            await plugin_module.run_systemctl("show", plugin_module.SERVICE_NAME)
 
-        child_environment = run.call_args.kwargs["env"]
-        self.assertEqual(child_environment["LD_LIBRARY_PATH"], "/usr/local/lib")
-        self.assertNotIn("LD_LIBRARY_PATH_ORIG", child_environment)
-        self.assertNotIn("LD_PRELOAD", child_environment)
+def make_overview(services, owners=None, reachable=()):
+    probes = [ProbeResult(26760, 26760 in reachable, [0] if 26760 in reachable else [])]
+    return plugin_module.Overview(services, probes, owners or {}, [])
 
-    async def test_reports_active_installed_service(self):
-        responses = [
-            (0, "loaded", ""),
-            (0, "active", ""),
-        ]
-        with patch.object(
-            plugin_module, "run_systemctl", AsyncMock(side_effect=responses)
-        ):
-            status = await plugin_module.read_service_status()
 
-        self.assertTrue(status.installed)
-        self.assertTrue(status.active)
-        self.assertEqual(status.state, "active")
+class PluginTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.settings = patch.object(
+            plugin_module.decky, "DECKY_PLUGIN_SETTINGS_DIR", self.directory.name, create=True
+        )
+        self.settings.start()
+        self.plugin = plugin_module.Plugin()
 
-    async def test_reports_missing_service(self):
-        with patch.object(
-            plugin_module,
-            "run_systemctl",
-            AsyncMock(return_value=(1, "not-found", "Unit not found")),
-        ):
-            status = await plugin_module.read_service_status()
+    def tearDown(self):
+        self.settings.stop()
+        self.directory.cleanup()
 
-        self.assertFalse(status.installed)
-        self.assertFalse(status.active)
-        self.assertEqual(status.state, "not-installed")
-
-    async def test_toggle_starts_only_the_fixed_service(self):
-        responses = [
-            (0, "loaded", ""),
-            (3, "inactive", ""),
-            (0, "", ""),
-            (0, "loaded", ""),
-            (0, "active", ""),
-        ]
-        systemctl = AsyncMock(side_effect=responses)
-        with patch.object(plugin_module, "run_systemctl", systemctl):
-            result = await plugin_module.Plugin().set_service_enabled(True)
-
-        self.assertTrue(result["active"])
-        self.assertEqual(
-            systemctl.await_args_list[2].args,
-            ("start", plugin_module.SERVICE_NAME),
+    def patch_overview(self, *overviews):
+        return patch.object(
+            plugin_module, "build_overview", AsyncMock(side_effect=list(overviews))
         )
 
-    async def test_rejects_non_boolean_toggle_value(self):
-        result = await plugin_module.Plugin().set_service_enabled("yes")
-        self.assertEqual(result["state"], "error")
-        self.assertIn("boolean", result["error"])
+    async def test_starts_only_a_discovered_service(self):
+        service = make_service()
+        systemctl = AsyncMock(return_value=(0, "", ""))
+        with (
+            self.patch_overview(make_overview([service]), make_overview([service], reachable={26760})),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+            patch.object(self.plugin, "_wait_for_ports", AsyncMock()),
+        ):
+            result = await self.plugin.set_service_running("system:lgsdsu.service", True)
+
+        self.assertIsNone(result["error"])
+        systemctl.assert_awaited_once_with("start", "lgsdsu.service")
+
+    async def test_refuses_service_that_was_not_discovered(self):
+        systemctl = AsyncMock()
+        with (
+            self.patch_overview(make_overview([make_service()]), make_overview([])),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+        ):
+            result = await self.plugin.set_service_running("system:sshd.service", True)
+
+        self.assertIn("not a detected DSU service", result["error"])
+        systemctl.assert_not_awaited()
+
+    async def test_refuses_start_when_port_is_taken_by_another_server(self):
+        owners = {26760: [PortOwner(7, "LegionGoGyroDSU", "lgdsu.service", "system")]}
+        systemctl = AsyncMock()
+        with (
+            self.patch_overview(make_overview([make_service()], owners), make_overview([])),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+        ):
+            result = await self.plugin.set_service_running("system:lgsdsu.service", True)
+
+        self.assertEqual(result["error"], "Port 26760 is already used by lgdsu.service")
+        systemctl.assert_not_awaited()
+
+    async def test_toggles_autostart_for_user_service(self):
+        service = make_service("sdgyrodsu.service", scope="user")
+        systemctl = AsyncMock(return_value=(0, "", ""))
+        with (
+            self.patch_overview(make_overview([service]), make_overview([service])),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+            patch.object(plugin_module, "decky_user", return_value=("deck", "/home/deck")),
+        ):
+            result = await self.plugin.set_service_autostart("user:sdgyrodsu.service", False)
+
+        self.assertIsNone(result["error"])
+        systemctl.assert_awaited_once_with(
+            "--user", "--machine=deck@.host", "disable", "sdgyrodsu.service"
+        )
+
+    async def test_rejects_autostart_for_static_unit(self):
+        service = make_service(unit_file_state="static", autostart=False, autostart_supported=False)
+        systemctl = AsyncMock()
+        with (
+            self.patch_overview(make_overview([service]), make_overview([service])),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+        ):
+            result = await self.plugin.set_service_autostart("system:lgsdsu.service", True)
+
+        self.assertIn("static", result["error"])
+        systemctl.assert_not_awaited()
+
+    async def test_rejects_non_boolean_values(self):
+        with self.patch_overview(make_overview([]), make_overview([])):
+            running = await self.plugin.set_service_running("system:lgsdsu.service", "yes")
+            autostart = await self.plugin.set_service_autostart("system:lgsdsu.service", 1)
+
+        self.assertIn("boolean", running["error"])
+        self.assertIn("boolean", autostart["error"])
+
+    async def test_persists_additional_ports(self):
+        with self.patch_overview(*[make_overview([])] * 4):
+            await self.plugin.add_port(26761)
+            await self.plugin.add_port(26760)
+            invalid = await self.plugin.add_port(70000)
+            await self.plugin.remove_port(26761)
+
+        self.assertIn("between 1 and 65535", invalid["error"])
+        settings = json.loads((Path(self.directory.name) / "settings.json").read_text())
+        self.assertEqual(settings, {"ports": []})
+
+    async def test_loads_valid_ports_from_settings(self):
+        (Path(self.directory.name) / "settings.json").write_text(
+            json.dumps({"ports": [26762, "x", 26760, 26761, 26762, 0]})
+        )
+        self.assertEqual(self.plugin._load_extra_ports(), [26761, 26762])
+
+    async def test_motion_stream_requires_responding_port(self):
+        with patch.object(
+            plugin_module, "probe_server", AsyncMock(return_value=ProbeResult(26761, False, []))
+        ):
+            result = await self.plugin.start_motion_stream(26761)
+        invalid = await self.plugin.start_motion_stream(True)
+
+        self.assertFalse(result["started"])
+        self.assertIn("26761", result["error"])
+        self.assertFalse(invalid["started"])
 
 
 if __name__ == "__main__":
