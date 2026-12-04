@@ -42,6 +42,8 @@ interface DSUService {
   ports: number[];
   detected_by: "unit-file" | "port";
   error?: string | null;
+  executable?: string | null;
+  executable_missing?: boolean;
 }
 
 interface Overview {
@@ -132,57 +134,207 @@ function serviceDescription(service: DSUService) {
   return service.error ? `${parts.join(" · ")} · ${service.error}` : parts.join(" · ");
 }
 
+// Model size in CSS pixels: a Legion Go 2-like handheld with detachable controllers.
+const W = 192;
+const H = 80;
+const D = 12; // thickness
+const R = 18; // corner radius
+
 const viewerStyle = {
+  position: "relative" as const,
   height: "150px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  perspective: "500px",
+  perspective: "600px",
+  perspectiveOrigin: "50% 40%",
   overflow: "hidden",
   borderRadius: "8px",
-  background: "radial-gradient(circle at center, rgba(88, 155, 255, 0.18), rgba(0, 0, 0, 0.2))",
+  background: "radial-gradient(120% 100% at 50% 0%, rgba(88, 155, 255, 0.22), rgba(10, 14, 20, 0.55))",
 };
-
+const groundShadowStyle = {
+  position: "absolute" as const,
+  left: "50%",
+  bottom: "10px",
+  width: "160px",
+  height: "16px",
+  marginLeft: "-80px",
+  borderRadius: "50%",
+  background: "radial-gradient(closest-side, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0))",
+};
 const deviceStyle = {
-  width: "176px",
-  height: "72px",
+  width: `${W}px`,
+  height: `${H}px`,
   position: "relative" as const,
   transformStyle: "preserve-3d" as const,
   transformOrigin: "50% 50%",
   transition: "transform 45ms linear",
 };
-
 const faceStyle = {
   position: "absolute" as const,
   boxSizing: "border-box" as const,
   backfaceVisibility: "hidden" as const,
 };
+const RING = "#5ee6ff";
+
+function Stick({ x, y }: { x: number; y: number }) {
+  return (
+    <div style={{ position: "absolute", left: x - 10, top: y - 10, width: 20, height: 20, borderRadius: "50%",
+      background: "#0b0e12", border: `1.5px solid ${RING}`, boxSizing: "border-box",
+      boxShadow: `0 0 6px rgba(94, 230, 255, 0.65), inset 0 0 3px rgba(94, 230, 255, 0.4)` }}>
+      <div style={{ position: "absolute", inset: 3, borderRadius: "50%",
+        background: "radial-gradient(circle at 35% 30%, #5b6676, #1f252d 60%, #0d1014)",
+        boxShadow: "0 1px 2px rgba(0, 0, 0, 0.8)" }} />
+    </div>
+  );
+}
+
+function DPad({ x, y }: { x: number; y: number }) {
+  const arm = { position: "absolute" as const, background: "linear-gradient(#2a313b, #12161b)", borderRadius: 1.5,
+    boxShadow: "inset 0 0.5px 0 rgba(255, 255, 255, 0.2)" };
+  return (
+    <>
+      <div style={{ ...arm, left: x - 7, top: y - 2.5, width: 14, height: 5 }} />
+      <div style={{ ...arm, left: x - 2.5, top: y - 7, width: 5, height: 14 }} />
+    </>
+  );
+}
+
+function FaceButtons({ x, y }: { x: number; y: number }) {
+  const offsets = [[0, -6], [6, 0], [0, 6], [-6, 0]];
+  return (
+    <>
+      {offsets.map(([dx, dy]) => (
+        <div key={`${dx}:${dy}`} style={{ position: "absolute", left: x + dx - 2.75, top: y + dy - 2.75, width: 5.5,
+          height: 5.5, borderRadius: "50%", background: "radial-gradient(circle at 35% 30%, #c8d1dc, #6c7684)",
+          boxShadow: "0 0.5px 1px rgba(0, 0, 0, 0.7)" }} />
+      ))}
+    </>
+  );
+}
+
+function Controller({ side }: { side: "left" | "right" }) {
+  const left = side === "left";
+  return (
+    <div style={{ position: "absolute", top: 0, bottom: 0, width: 40, [side]: 0,
+      borderRadius: left ? `${R}px 6px 6px ${R}px` : `6px ${R}px ${R}px 6px`,
+      background: "linear-gradient(160deg, #39424f, #222932 55%, #191e25)",
+      boxShadow: `inset 0 1px 0 rgba(255, 255, 255, 0.16), inset ${left ? -1 : 1}px 0 0 rgba(0, 0, 0, 0.6)` }}>
+      {left ? (
+        <>
+          <Stick x={20} y={23} />
+          <DPad x={20} y={55} />
+          <div style={{ position: "absolute", left: 31, top: 8, width: 4, height: 2.5, borderRadius: 1.5, background: "#8b96a5" }} />
+        </>
+      ) : (
+        <>
+          <FaceButtons x={20} y={23} />
+          <Stick x={20} y={55} />
+          <div style={{ position: "absolute", left: 5, top: 8, width: 4, height: 2.5, borderRadius: 1.5, background: "#8b96a5" }} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function FrontFace() {
+  return (
+    <div style={{ ...faceStyle, inset: 0, transform: `translateZ(${D / 2}px)`, borderRadius: R,
+      background: "linear-gradient(160deg, #2b3340, #171c23)" }}>
+      <Controller side="left" />
+      <Controller side="right" />
+      <div style={{ position: "absolute", left: 41, right: 41, top: 4, bottom: 4, borderRadius: 6, background: "#05070a",
+        boxShadow: "inset 0 0 0 1px #343d49" }}>
+        <div style={{ position: "absolute", inset: "4px 5px", borderRadius: 3, overflow: "hidden",
+          background: "radial-gradient(120% 95% at 18% 12%, #6fe3ff, #2f74d8 38%, #1c2c72 72%, #11153a)" }}>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} style={{ position: "absolute", bottom: 7, left: 8 + i * 22, width: 18, height: 24, borderRadius: 2,
+              background: i === 0 ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.2)" }} />
+          ))}
+          <div style={{ position: "absolute", inset: 0,
+            background: "linear-gradient(115deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.04) 40%, rgba(255, 255, 255, 0) 41%)" }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BackFace() {
+  const grip = (side: "left" | "right") => ({ position: "absolute" as const, top: 6, bottom: 6, width: 34, [side]: 4,
+    borderRadius: 14, background: "linear-gradient(90deg, #2c3541, #1a2028)",
+    boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 3px rgba(0, 0, 0, 0.5)" });
+  return (
+    <div style={{ ...faceStyle, inset: 0, transform: `rotateY(180deg) translateZ(${D / 2}px)`, borderRadius: R,
+      background: "linear-gradient(200deg, #29313d, #12171d)" }}>
+      <div style={grip("left")} />
+      <div style={grip("right")} />
+      <div style={{ position: "absolute", left: 60, right: 60, top: 9, height: 8, borderRadius: 2,
+        background: "repeating-linear-gradient(90deg, #0a0d11 0 2px, #222a34 2px 5px)" }} />
+      <div style={{ position: "absolute", left: 50, right: 50, bottom: 9, height: 30, borderRadius: 4,
+        border: "1px solid #3a4452", background: "linear-gradient(#1b2129, #151a20)" }} />
+    </div>
+  );
+}
+
+function Edges() {
+  const edge = { ...faceStyle, background: "linear-gradient(90deg, #161b22, #3b4655 50%, #161b22)" };
+  const shoulder = (side: "left" | "right") => ({ position: "absolute" as const, top: 2, bottom: 2, width: 26, [side]: 4,
+    borderRadius: 3, background: "linear-gradient(#4a5564, #20262e)" });
+  return (
+    <>
+      {/* top: shoulder buttons and the power button */}
+      <div style={{ ...edge, left: R / 2, top: H / 2 - D / 2, width: W - R, height: D,
+        transform: `rotateX(90deg) translateZ(${H / 2}px)` }}>
+        <div style={shoulder("left")} />
+        <div style={shoulder("right")} />
+        <div style={{ position: "absolute", left: "50%", top: 4, width: 10, height: 3, marginLeft: -5, borderRadius: 2,
+          background: RING, boxShadow: "0 0 4px rgba(94, 230, 255, 0.8)" }} />
+      </div>
+      {/* bottom: USB-C */}
+      <div style={{ ...edge, left: R / 2, top: H / 2 - D / 2, width: W - R, height: D,
+        transform: `rotateX(-90deg) translateZ(${H / 2}px)`, background: "linear-gradient(90deg, #11151b, #262e38 50%, #11151b)" }}>
+        <div style={{ position: "absolute", left: "50%", top: 4, width: 9, height: 3, marginLeft: -4.5, borderRadius: 2,
+          background: "#05070a", boxShadow: "inset 0 0 0 0.5px #59657a" }} />
+      </div>
+      {/* sides */}
+      {[-90, 90].map((angle) => (
+        <div key={angle} style={{ ...edge, left: W / 2 - D / 2, top: R / 2, width: D, height: H - R,
+          transform: `rotateY(${angle}deg) translateZ(${W / 2}px)`, background: "linear-gradient(#323c49, #141920)" }} />
+      ))}
+    </>
+  );
+}
+
+// The backend's angles are Z-Y-X Euler angles (R = Rz·Ry·Rx, OrientationFilter._euler) in the device frame: x right,
+// y to the top edge, z out of the screen. CSS's y axis points down (z still towards the viewer), which mirrors y:
+// rotations about x and z change sign, rotations about y keep it. The rotation goes to CSS as one matrix: near a
+// quarter turn about y (panning) the Euler angles swing through ±90°, and a transition over separate rotate()
+// functions would interpolate each of them on its own and make the model flail, while the matrix stays smooth.
+function orientationMatrix({ roll, pitch, yaw }: Orientation): string {
+  const rad = Math.PI / 180;
+  const [cz, sz] = [Math.cos(-roll * rad), Math.sin(-roll * rad)];
+  const [cy, sy] = [Math.cos(yaw * rad), Math.sin(yaw * rad)];
+  const [cx, sx] = [Math.cos(-pitch * rad), Math.sin(-pitch * rad)];
+  // Rz · Ry · Rx, row by row
+  const m = [
+    [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+    [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+    [-sy, cy * sx, cy * cx],
+  ];
+  // matrix3d takes the 4x4 matrix column by column
+  const columns = [0, 1, 2].flatMap((c) => [m[0][c], m[1][c], m[2][c], 0]);
+  return `matrix3d(${[...columns, 0, 0, 0, 1].map((v) => +v.toFixed(5)).join(",")})`;
+}
 
 function DeviceModel({ orientation }: { orientation: Orientation }) {
-  const transform = `rotateX(${orientation.pitch.toFixed(2)}deg) rotateY(${(-orientation.yaw).toFixed(2)}deg) rotateZ(${(-orientation.roll).toFixed(2)}deg)`;
+  const transform = orientationMatrix(orientation);
   return (
     <div style={viewerStyle}>
+      <div style={groundShadowStyle} />
       <div style={{ ...deviceStyle, transform }}>
-        <div style={{ ...faceStyle, inset: 0, transform: "translateZ(9px)", borderRadius: "16px", background: "#171d25", boxShadow: "0 12px 22px rgba(0,0,0,.5)" }}>
-          <div style={{ position: "absolute", inset: "8px 25px", borderRadius: "8px", background: "#242b35", border: "2px solid #748293" }}>
-            <div style={{ position: "absolute", inset: "7px 10px", borderRadius: "3px", background: "linear-gradient(135deg, #387cc7, #67d3ca)" }} />
-          </div>
-          <div style={{ position: "absolute", left: 0, top: 3, width: 35, height: 66, borderRadius: "16px 6px 6px 16px", background: "#202732", border: "2px solid #748293" }}>
-            <div style={{ position: "absolute", left: 10, top: 16, width: 13, height: 13, borderRadius: "50%", background: "#0d1117", border: "2px solid #8995a3" }} />
-          </div>
-          <div style={{ position: "absolute", right: 0, top: 3, width: 35, height: 66, borderRadius: "6px 16px 16px 6px", background: "#202732", border: "2px solid #748293" }}>
-            <div style={{ position: "absolute", right: 10, top: 31, width: 13, height: 13, borderRadius: "50%", background: "#0d1117", border: "2px solid #8995a3" }} />
-          </div>
-        </div>
-        <div style={{ ...faceStyle, inset: 0, transform: "rotateY(180deg) translateZ(9px)", borderRadius: "16px", background: "linear-gradient(145deg, #11161d, #2d3743)", border: "2px solid #596573" }}>
-          <div style={{ position: "absolute", inset: "13px 42px", borderRadius: "6px", border: "1px solid #46515d", background: "#181f27" }} />
-        </div>
-        <div style={{ ...faceStyle, left: 0, top: 27, width: 176, height: 18, transform: "rotateX(90deg) translateZ(36px)", background: "linear-gradient(90deg, #27313c, #657789, #27313c)", border: "1px solid #8291a0" }}>
-          <div style={{ position: "absolute", left: 68, right: 68, top: 2, height: 3, borderRadius: "2px", background: "#69e0d2", boxShadow: "0 0 5px rgba(105,224,210,.8)" }} />
-        </div>
-        <div style={{ ...faceStyle, left: 0, top: 27, width: 176, height: 18, transform: "rotateX(-90deg) translateZ(36px)", background: "#111820", border: "1px solid #3d4854" }} />
-        <div style={{ ...faceStyle, left: 79, top: 0, width: 18, height: 72, transform: "rotateY(-90deg) translateZ(88px)", background: "linear-gradient(#303b47, #151b22)", border: "1px solid #596675" }} />
-        <div style={{ ...faceStyle, left: 79, top: 0, width: 18, height: 72, transform: "rotateY(90deg) translateZ(88px)", background: "linear-gradient(#303b47, #151b22)", border: "1px solid #596675" }} />
+        <FrontFace />
+        <BackFace />
+        <Edges />
       </div>
     </div>
   );
@@ -388,7 +540,7 @@ function Content() {
           <PanelSectionRow>
             <Field
               label="No DSU services found"
-              description="Install a DSU server such as LegionGoSGyroDSU or SteamDeckGyroDSU as a systemd service."
+              description="Install a DSU server such as lg2dsu (Legion Go 2), LegionGoSGyroDSU or SteamDeckGyroDSU as a systemd service."
             />
           </PanelSectionRow>
         )}
@@ -399,7 +551,7 @@ function Content() {
                 label={service.label}
                 description={serviceDescription(service)}
                 checked={service.active}
-                disabled={busy}
+                disabled={busy || (service.executable_missing && !service.active)}
                 onChange={(running) => void toggleService(service, running)}
               />
             </PanelSectionRow>

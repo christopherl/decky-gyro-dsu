@@ -35,12 +35,17 @@ USER_UNIT_DIRS = (
 KNOWN_SERVICES = {
     "lgsdsu.service": "LegionGoSGyroDSU",
     "lgdsu.service": "LegionGoGyroDSU",
+    "lg2dsu.service": "Legion Go 2 DSU (lg2dsu)",
     "sdgyrodsu.service": "SteamDeckGyroDSU",
 }
+
+# All of these listen on the DSU default port unless their unit sets another one.
+KNOWN_SERVICE_PORT = 26760
 
 UNIT_NAME = re.compile(r"^[A-Za-z0-9:_.\\-]+\.service$")
 # Case-sensitive on purpose: "ConditionNeedsUpdate" must not count as "dsu".
 DSU_MARKER = re.compile(r"DSU|dsu|(?i:cemuhook)")
+EXEC_PATH = re.compile(r"\bpath=([^ ;]+)")
 PORT_VARIABLE = re.compile(r"(?:^|\s)[A-Za-z0-9_]*PORT=(\d{1,5})(?=\s|$)")
 MAX_UNIT_FILE_BYTES = 64 * 1024
 AUTOSTART_STATES = {"enabled", "disabled"}
@@ -69,6 +74,8 @@ class DSUService:
     ports: list[int] = field(default_factory=list)
     detected_by: str = "unit-file"
     error: str | None = None
+    executable: str | None = None
+    executable_missing: bool = False
 
     @property
     def id(self) -> str:
@@ -128,6 +135,12 @@ def parse_service_id(service_id: object) -> tuple[str, str]:
 def ports_from_environment(environment: str) -> list[int]:
     ports = {int(match) for match in PORT_VARIABLE.findall(environment)}
     return sorted(port for port in ports if 1 <= port <= 65535)
+
+
+def executable_from_exec_start(exec_start: str) -> str | None:
+    """The program of the first ExecStart= command, as `systemctl show` prints it."""
+    match = EXEC_PATH.search(exec_start)
+    return match.group(1) if match else None
 
 
 def _is_dsu_unit(name: str, path: Path) -> bool:
@@ -259,7 +272,7 @@ async def read_service(scope: str, name: str, user: str, detected_by: str = "uni
         *scope_arguments(scope, user),
         "show",
         name,
-        "--property=LoadState,ActiveState,SubState,UnitFileState,Description,Environment",
+        "--property=LoadState,ActiveState,SubState,UnitFileState,Description,Environment,ExecStart",
     )
     properties = _parse_properties(output)
     if code != 0 or properties.get("LoadState") in {None, "", "not-found"}:
@@ -277,8 +290,17 @@ async def read_service(scope: str, name: str, user: str, detected_by: str = "uni
     service.autostart = service.unit_file_state == "enabled"
     service.autostart_supported = service.unit_file_state in AUTOSTART_STATES
     service.ports = ports_from_environment(properties.get("Environment", ""))
+    if not service.ports and name in KNOWN_SERVICES:
+        service.ports = [KNOWN_SERVICE_PORT]
     if properties.get("LoadState") == "masked":
         service.error = f"{name} is masked"
+        return service
+    # A program installed outside /home and /etc (such as /LegionGoGyroDSU) is removed by SteamOS updates while its
+    # unit in /etc stays behind: systemd then fails with 203/EXEC on every start.
+    service.executable = executable_from_exec_start(properties.get("ExecStart", ""))
+    if service.executable and not os.path.exists(service.executable):
+        service.executable_missing = True
+        service.error = f"Program missing: {service.executable}"
     return service
 
 

@@ -230,6 +230,11 @@ class Plugin:
         try:
             overview = await self._overview()
             service = overview.find(service_id)
+            if running and service.executable_missing:
+                raise ValueError(
+                    f"{service.label} cannot start: {service.executable} no longer exists "
+                    "(a SteamOS update removes programs installed outside /home)"
+                )
             if running:
                 for port in service.ports:
                     others = [

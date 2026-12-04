@@ -135,18 +135,25 @@ def parse_motion_packet(packet: bytes) -> MotionData | None:
     if slot != 0 or state != CONTROLLER_STATE_CONNECTED or connected != 1:
         return None
 
-    # Convert the Cemuhook wire convention into the orientation frame used by
-    # Eden's controller preview. The accelerometer and gyro transforms look
-    # different because DSU names gyro fields by rotations rather than axes.
+    # Convert the Cemuhook wire convention into the device frame the
+    # orientation filter works in: x to the device's right, y to its top edge,
+    # z out of the screen, with the accelerometer giving "up" (a device lying
+    # flat, screen up, reads (0, 0, 1)). DSU's accelerometer gives the
+    # direction of gravity (flat: y = -1), so it is negated on the way in, and
+    # DSU names gyro fields by rotations rather than axes.
+    # Measured on a Legion Go 2 with lg2dsu, whose motion Eden shows the right
+    # way round: turned like a steering wheel clockwise, DSU yaw is positive.
+    # The earlier mapping treated gravity as "up" and so showed the device
+    # from behind, where that turn runs anticlockwise.
     pitch, yaw, roll = fields[13], fields[14], fields[15]
     accel_x, accel_y, accel_z = fields[10], fields[11], fields[12]
     return MotionData(
         timestamp_us=fields[9],
-        acceleration=(-accel_x, -accel_z, -accel_y),
+        acceleration=(-accel_x, accel_z, -accel_y),
         gyroscope=(
-            -pitch * DSU_GYRO_DEGREES_SCALE,
+            pitch * DSU_GYRO_DEGREES_SCALE,
             roll * DSU_GYRO_DEGREES_SCALE,
-            yaw * DSU_GYRO_DEGREES_SCALE,
+            -yaw * DSU_GYRO_DEGREES_SCALE,
         ),
     )
 

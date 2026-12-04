@@ -21,11 +21,16 @@ requests; it never subscribes to motion data or sends controller input.
 
 Any DSU server works. Tested service providers include:
 
+- lg2dsu (`lg2dsu.service`, user service), the recommended server on the Legion Go 2.
+  It reads the motion data InputPlumber already forwards, needs no root and,
+  living in the home directory, survives SteamOS updates.
 - [LegionGoSGyroDSU](https://github.com/Sooly890/LegionGoSGyroDSU)
   (`lgsdsu.service`), the original open source project by Sooly890. The
   Legion Go 2 HID motion backend is currently developed in
   [christopherl's fork](https://github.com/christopherl/LegionGoSGyroDSU/tree/feature/legion-hid-motion-source).
-- LegionGoGyroDSU (`lgdsu.service`)
+- LegionGoGyroDSU (`lgdsu.service`). Its installer puts the program in
+  `/LegionGoGyroDSU`, which a SteamOS update removes while the unit in `/etc`
+  stays behind (see below).
 - [SteamDeckGyroDSU](https://github.com/kmicki/SteamDeckGyroDSU)
   (`sdgyrodsu.service`, user service)
 
@@ -43,9 +48,15 @@ Each service can be started and stopped, and **Autostart** enables or
 disables it at boot (`systemctl enable`/`disable`). Units without an
 `[Install]` section (for example `static` units) cannot be autostarted.
 The service's port is read from a `…PORT=` variable in its environment
-(including drop-ins) or from the socket the running process owns. Before a
+(including drop-ins) or from the socket the running process owns; the known
+servers above fall back to the DSU default port 26760. Before a
 service starts, the plugin checks that no other process already holds that
 port, because two DSU servers cannot share one.
+
+When a service's program (the first `ExecStart=` command) no longer exists,
+the service shows *Program missing* and cannot be started. This happens to
+servers installed outside `/home` and `/etc` after a SteamOS update; such a
+service's **Autostart** can still be switched off.
 
 ## Requirements
 

@@ -69,9 +69,23 @@ class DSUPacketTests(unittest.TestCase):
 
         self.assertIsNotNone(motion)
         self.assertEqual(motion.timestamp_us, 1_000_000)
-        self.assertEqual(motion.acceleration, (-1.25, -3.75, 2.5))
+        self.assertEqual(motion.acceleration, (-1.25, 3.75, 2.5))
         scale = dsu_client.DSU_GYRO_DEGREES_SCALE
-        self.assertEqual(motion.gyroscope, (-10.0 * scale, 30.0 * scale, 20.0 * scale))
+        self.assertEqual(motion.gyroscope, (10.0 * scale, 30.0 * scale, -20.0 * scale))
+
+    def test_device_lying_flat_reads_level(self):
+        # lg2dsu on a Legion Go 2 lying flat, screen up (measured).
+        estimator = dsu_client.OrientationFilter()
+        for step in range(2):
+            motion = dsu_client.parse_motion_packet(
+                make_motion_response(
+                    timestamp_us=1_000_000 + step * 10_000,
+                    acceleration=(-0.01, -1.0, -0.06),
+                )
+            )
+            orientation = estimator.update(motion, now=1.0 + step * 0.01)
+        self.assertLess(abs(orientation["pitch"]), 5.0)
+        self.assertLess(abs(orientation["yaw"]), 5.0)
 
     def test_rejects_corrupted_packet(self):
         packet = bytearray(make_motion_response())
@@ -121,10 +135,12 @@ class OrientationFilterTests(unittest.TestCase):
                 for rotation in {"roll", "pitch", "yaw"} - {expected_rotation}:
                     self.assertAlmostEqual(orientation[rotation], 0.0, places=5)
 
-    def test_maps_dsu_fields_like_eden_controller_preview(self):
+    def test_maps_dsu_fields_to_device_rotations(self):
+        # DSU yaw is the turn about the screen's normal (a steering wheel for
+        # a handheld held upright); positive when turned clockwise.
         cases = (
-            ((90.0, 0.0, 0.0), "pitch", -1.0),
-            ((0.0, 90.0, 0.0), "roll", 1.0),
+            ((90.0, 0.0, 0.0), "pitch", 1.0),
+            ((0.0, 90.0, 0.0), "roll", -1.0),
             ((0.0, 0.0, 90.0), "yaw", 1.0),
         )
         for wire_gyroscope, expected_rotation, direction in cases:

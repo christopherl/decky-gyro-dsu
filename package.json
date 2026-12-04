@@ -1,6 +1,6 @@
 {
   "name": "decky-gyro-dsu",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Decky Loader DSU server check, service manager and live motion view",
   "type": "module",
   "scripts": {

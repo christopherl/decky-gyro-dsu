@@ -138,6 +138,44 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.id, "user:lgdsu.service")
         self.assertEqual(systemctl.await_args.args[:4], ("--user", "--machine=deck@.host", "show", "lgdsu.service"))
 
+    async def test_known_service_without_port_uses_dsu_default(self):
+        output = "\n".join([
+            "LoadState=loaded", "ActiveState=inactive", "UnitFileState=enabled",
+            "Description=Legion Go 2 DSU motion server (lg2dsu)", "Environment=",
+            "ExecStart={ path=/bin/true ; argv[]=/bin/true $LG2DSU_ARGS ; ignore_errors=no }",
+        ])
+        with patch.object(dsu_services, "run_systemctl", AsyncMock(return_value=(0, output, ""))):
+            service = await dsu_services.read_service("user", "lg2dsu.service", "deck")
+
+        self.assertEqual(service.label, "Legion Go 2 DSU (lg2dsu)")
+        self.assertEqual(service.ports, [26760])
+        self.assertEqual(service.executable, "/bin/true")
+        self.assertFalse(service.executable_missing)
+        self.assertIsNone(service.error)
+
+    async def test_unknown_service_without_port_gets_none(self):
+        output = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
+        with patch.object(dsu_services, "run_systemctl", AsyncMock(return_value=(0, output, ""))):
+            service = await dsu_services.read_service("system", "x-dsu.service", "deck")
+        self.assertEqual(service.ports, [])
+
+    async def test_reports_missing_executable(self):
+        output = "\n".join([
+            "LoadState=loaded", "ActiveState=failed", "UnitFileState=enabled",
+            "Environment=LGDSU_PORT=26760",
+            "ExecStart={ path=/LegionGoGyroDSU/LegionGoGyroDSU ; argv[]=/LegionGoGyroDSU/LegionGoGyroDSU ; "
+            "ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }",
+        ])
+        with (
+            patch.object(dsu_services, "run_systemctl", AsyncMock(return_value=(0, output, ""))),
+            patch.object(dsu_services.os.path, "exists", return_value=False),
+        ):
+            service = await dsu_services.read_service("system", "lgdsu.service", "deck")
+
+        self.assertTrue(service.executable_missing)
+        self.assertEqual(service.error, "Program missing: /LegionGoGyroDSU/LegionGoGyroDSU")
+        self.assertTrue(service.autostart_supported)
+
     async def test_static_units_do_not_support_autostart(self):
         output = "LoadState=loaded\nActiveState=inactive\nUnitFileState=static\n"
         with patch.object(dsu_services, "run_systemctl", AsyncMock(return_value=(0, output, ""))):

@@ -91,6 +91,59 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["error"], "Port 26760 is already used by lgdsu.service")
         systemctl.assert_not_awaited()
 
+    async def test_refuses_start_when_program_is_missing(self):
+        service = make_service(
+            "lgdsu.service", label="LegionGoGyroDSU", state="failed",
+            executable="/LegionGoGyroDSU/LegionGoGyroDSU", executable_missing=True,
+        )
+        systemctl = AsyncMock()
+        with (
+            self.patch_overview(make_overview([service]), make_overview([service])),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+        ):
+            result = await self.plugin.set_service_running("system:lgdsu.service", True)
+
+        self.assertIn("/LegionGoGyroDSU/LegionGoGyroDSU no longer exists", result["error"])
+        systemctl.assert_not_awaited()
+
+    async def test_disables_autostart_of_service_whose_program_is_missing(self):
+        service = make_service("lgdsu.service", executable_missing=True)
+        systemctl = AsyncMock(return_value=(0, "", ""))
+        with (
+            self.patch_overview(make_overview([service]), make_overview([service])),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+        ):
+            result = await self.plugin.set_service_autostart("system:lgdsu.service", False)
+
+        self.assertIsNone(result["error"])
+        systemctl.assert_awaited_once_with("disable", "lgdsu.service")
+
+    async def test_starts_lg2dsu_user_service(self):
+        service = make_service("lg2dsu.service", scope="user", label="Legion Go 2 DSU (lg2dsu)")
+        systemctl = AsyncMock(return_value=(0, "", ""))
+        with (
+            self.patch_overview(make_overview([service]), make_overview([service], reachable={26760})),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+            patch.object(self.plugin, "_wait_for_ports", AsyncMock()),
+        ):
+            result = await self.plugin.set_service_running("user:lg2dsu.service", True)
+
+        self.assertIsNone(result["error"])
+        systemctl.assert_awaited_once_with("--user", "--machine=deck@.host", "start", "lg2dsu.service")
+
+    async def test_lg2dsu_refuses_start_while_lgdsu_holds_the_port(self):
+        service = make_service("lg2dsu.service", scope="user")
+        owners = {26760: [PortOwner(7, "LegionGoGyroDSU", "lgdsu.service", "system")]}
+        systemctl = AsyncMock()
+        with (
+            self.patch_overview(make_overview([service], owners), make_overview([service])),
+            patch.object(plugin_module, "run_systemctl", systemctl),
+        ):
+            result = await self.plugin.set_service_running("user:lg2dsu.service", True)
+
+        self.assertEqual(result["error"], "Port 26760 is already used by lgdsu.service")
+        systemctl.assert_not_awaited()
+
     async def test_toggles_autostart_for_user_service(self):
         service = make_service("sdgyrodsu.service", scope="user")
         systemctl = AsyncMock(return_value=(0, "", ""))
